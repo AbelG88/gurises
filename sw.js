@@ -1,4 +1,4 @@
-const CACHE_NAME = 'gurises-v22';
+const CACHE_NAME = 'gurises-v23';
 const ASSETS = [
   './index.html',
   './manifest.json',

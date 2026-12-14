@@ -531,10 +531,6 @@
 </header>
 
 <main>
-  <div class="read-only-badge">
-    👀 Modo solo lectura
-    <button id="unlockEditBtn" style="margin-left:8px;border:1px solid var(--muted);background:#fff;border-radius:6px;padding:3px 10px;font-size:.72rem;cursor:pointer;">🔒 Editar</button>
-  </div>
   <div id="todayBanner" style="display:none;"></div>
   <div class="summary">
     <div class="summary-card">
@@ -854,7 +850,6 @@
 <div id="homeView" class="open">
   <div class="home-top"><h1><img src="icons/icon-192.png?v=6" alt=""> <span class="hijo-nombre">Gurises</span></h1><button id="cambiarHijoBtn" style="margin-top:6px;font-size:.75rem;padding:4px 12px;border-radius:14px;border:1px solid #ccc;background:#fff;color:#555;">⇄ Cambiar de hijo</button></div>
   <div class="home-body">
-    <div class="home-lock">👀 Modo solo lectura <button id="homeUnlockBtn">🔒 Editar</button></div>
     <div class="home-intro" id="homeIntro"><button id="homeIntroX" aria-label="Ocultar">✕</button>
       <b class="t">Todo el cuidado, en un solo lugar</b>
       Gurises junta en una sola app lo que necesitan saber todos los que cuidan a tu hijo/a: quién está cuándo, las actividades y terapias, los pendientes y los documentos importantes. Así nadie depende de mensajes sueltos.
@@ -995,21 +990,6 @@
   </div>
 </div>
 
-<!-- Modal: Ingresar PIN para desbloquear edición -->
-<div class="modal-overlay" id="pinModal" style="z-index:50;">
-  <div class="modal">
-    <h2>Ingresar PIN de edición</h2>
-    <p style="font-size:.85rem;color:var(--muted);text-align:center;margin-top:-6px;">Pedile el PIN a quien administra el calendario.</p>
-    <div class="field">
-      <input type="tel" id="pinInput" inputmode="numeric" maxlength="4" placeholder="••••" style="text-align:center;font-size:1.8rem;letter-spacing:.3em;">
-    </div>
-    <p id="pinError" style="color:#c0392b;font-size:.8rem;text-align:center;display:none;">PIN incorrecto, probá de nuevo.</p>
-    <div class="modal-actions">
-      <button class="btn btn-secondary" id="cancelPinBtn" style="width:100%;">Cancelar</button>
-      <button class="btn btn-primary" id="confirmPinBtn" style="width:100%;">Desbloquear</button>
-    </div>
-  </div>
-</div>
 
 <!-- Modal: Rango de fechas para exportar -->
 <div class="modal-overlay" id="exportRangeModal">
@@ -1035,7 +1015,7 @@
 <script>
 // ---------- Datos locales (sin nube, sin cuentas) ----------
 // Todo vive en este dispositivo (localStorage). Para pasar datos a otro celular o no perderlos:
-// Más → "Respaldo de todos" y "Restaurar respaldo".
+// Más → "Respaldo de todos" y "Restaurar respaldo". Para entrar no hay clave: la contraseña es solo para cifrar el respaldo.
 const STORE_KEY = 'gurises_v1';
 const EMOJIS_HIJO = ['🧒','👧','👦','👶','🧑','🐣','🌈','⭐'];
 function leerStore(){
@@ -2795,6 +2775,90 @@ function descargarJson(obj, nombre){
   URL.revokeObjectURL(url);
 }
 
+/* ---------- Respaldo cifrado (AES-GCM + PBKDF2) ----------
+   La app no pide clave para entrar: la contraseña se pide solo al hacer el respaldo
+   (para cifrar el archivo) y al restaurarlo. Los respaldos viejos sin cifrar se siguen leyendo. */
+const BK_ITER = 310000, BK_MIN = 6;
+function bkB64(u8){ let s=''; for(let i=0;i<u8.length;i++) s+=String.fromCharCode(u8[i]); return btoa(s); }
+function bkUnB64(s){ const r=atob(s), u=new Uint8Array(r.length); for(let i=0;i<r.length;i++) u[i]=r.charCodeAt(i); return u; }
+function bkPuedeCifrar(){ return !!(window.crypto && crypto.subtle && window.TextEncoder && window.isSecureContext !== false); }
+async function bkClave(pw, salt, iter){
+  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(String(pw).normalize('NFKC')), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({name:'PBKDF2', salt, iterations:iter, hash:'SHA-256'}, base, {name:'AES-GCM', length:256}, false, ['encrypt','decrypt']);
+}
+async function bkCifrar(obj, pw, app, nota){
+  const salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12));
+  const k = await bkClave(pw, salt, BK_ITER);
+  const ct = await crypto.subtle.encrypt({name:'AES-GCM', iv, additionalData:new TextEncoder().encode(app)}, k, new TextEncoder().encode(JSON.stringify(obj)));
+  return {app, v:1, cifrado:'aes-gcm', kdf:'pbkdf2-sha256', iter:BK_ITER, salt:bkB64(salt), iv:bkB64(iv), datos:bkB64(new Uint8Array(ct)), nota};
+}
+function bkEsCifrado(d, app){ return !!(d && d.app===app && d.cifrado==='aes-gcm' && typeof d.datos==='string'); }
+async function bkDescifrar(env, pw){
+  const iter = Number(env.iter);
+  if(!(iter >= 1000 && iter <= 5000000)) throw new Error('iter');
+  const k = await bkClave(pw, bkUnB64(env.salt), iter);
+  const pt = await crypto.subtle.decrypt({name:'AES-GCM', iv:bkUnB64(env.iv), additionalData:new TextEncoder().encode(env.app)}, k, bkUnB64(env.datos));
+  return JSON.parse(new TextDecoder().decode(pt));
+}
+/* Diálogo de contraseña. doble=true: contraseña nueva (pide repetirla). validar(pw) devuelve un texto de error o null.
+   Devuelve la contraseña, o null si se cancela. */
+function bkPedirClave({titulo, texto, doble, boton, validar}){
+  return new Promise(resolve=>{
+    const o = document.createElement('div');
+    o.style.cssText = 'position:fixed;inset:0;z-index:210;background:rgba(30,41,59,.55);display:flex;align-items:center;justify-content:center;padding:18px;';
+    const campo = (id, ph, ac) => '<input type="password" id="'+id+'" placeholder="'+ph+'" autocomplete="'+ac+'" style="width:100%;box-sizing:border-box;padding:12px;border:1px solid #cbd5e1;border-radius:12px;font-size:1rem;margin-top:8px">';
+    o.innerHTML = '<div style="background:#fff;border-radius:18px;padding:20px;max-width:420px;width:100%;max-height:90vh;overflow:auto;font-size:.95rem;line-height:1.45;color:#1e293b">' +
+      '<h2 style="margin:0 0 8px;font-size:1.15rem"></h2><p style="margin:0 0 4px"></p>' +
+      campo('bkPw1', doble ? 'Contraseña del respaldo' : 'Contraseña', doble ? 'new-password' : 'off') +
+      (doble ? campo('bkPw2', 'Repetila', 'new-password') : '') +
+      '<p id="bkErr" style="color:#b91c1c;font-size:.85rem;min-height:1.2em;margin:8px 0 0"></p>' +
+      '<div style="display:flex;gap:8px;margin-top:10px"><button id="bkNo" style="flex:1;padding:12px;border:1px solid #cbd5e1;border-radius:12px;background:#fff;color:#1e293b;font-size:1rem;cursor:pointer">Cancelar</button>' +
+      '<button id="bkSi" style="flex:1;padding:12px;border:0;border-radius:12px;background:#3b82f6;color:#fff;font-weight:700;font-size:1rem;cursor:pointer"></button></div></div>';
+    o.querySelector('h2').textContent = titulo;
+    o.querySelector('p').textContent = texto;
+    const si = o.querySelector('#bkSi'), err = o.querySelector('#bkErr'), p1 = o.querySelector('#bkPw1'), p2 = o.querySelector('#bkPw2');
+    si.textContent = boton || 'Aceptar';
+    document.body.appendChild(o);
+    const cerrar = v => { o.remove(); resolve(v); };
+    o.querySelector('#bkNo').addEventListener('click', ()=>cerrar(null));
+    const ok = async ()=>{
+      const a = p1.value;
+      if(doble){
+        if(a.length < BK_MIN){ err.textContent = 'La contraseña necesita al menos '+BK_MIN+' caracteres.'; return; }
+        if(a !== p2.value){ err.textContent = 'Las contraseñas no coinciden.'; return; }
+      }else if(!a){ err.textContent = 'Escribí la contraseña.'; return; }
+      if(validar){
+        si.disabled = true; si.textContent = 'Revisando…';
+        const e = await validar(a);
+        si.disabled = false; si.textContent = boton || 'Aceptar';
+        if(e){ err.textContent = e; p1.select(); return; }
+      }
+      cerrar(a);
+    };
+    si.addEventListener('click', ok);
+    o.addEventListener('keydown', e=>{ if(e.key==='Enter') ok(); if(e.key==='Escape') cerrar(null); });
+    setTimeout(()=>{ try{ p1.focus(); }catch(e){} }, 50);
+  });
+}
+/* Pide la contraseña de un respaldo cifrado hasta que abra (o se cancele). Devuelve los datos o null. */
+async function bkAbrirCifrado(env, nombreApp){
+  let datos = null;
+  const pw = await bkPedirClave({titulo:'🔒 Respaldo cifrado', texto:'Escribí la contraseña que le pusiste a este respaldo de '+nombreApp+'.', boton:'Abrir',
+    validar: async p => { try{ datos = await bkDescifrar(env, p); return null; }catch(e){ return 'Contraseña incorrecta, o el archivo está dañado.'; } }});
+  return pw === null ? null : datos;
+}
+/* Arma el respaldo para entregar: si se puede, lo cifra con una contraseña que se pide ahora. Devuelve null si se cancela. */
+async function bkPrepararRespaldo(obj, app, nombreApp){
+  if(!bkPuedeCifrar()){
+    alert('Este navegador no permite cifrar el respaldo (hace falta abrir la app por https). Se guarda sin cifrar: cuidá dónde lo guardás.');
+    return obj;
+  }
+  const pw = await bkPedirClave({titulo:'💾 Respaldo cifrado', doble:true, boton:'Crear respaldo',
+    texto:'Elegí una contraseña para este archivo. Es solo para el respaldo, no para entrar a '+nombreApp+'. Anotala: sin ella el respaldo no se puede abrir.'});
+  if(pw === null) return null;
+  return bkCifrar(obj, pw, app, 'Respaldo de '+nombreApp+'. Está cifrado: solo se abre con la contraseña que le pusiste.');
+}
+
 // ---------- Entrega de respaldos: compartir (si se puede) + aviso de dónde guardarlo ----------
 function avisoRespaldo(compartido){
   const o = document.createElement('div');
@@ -2823,7 +2887,9 @@ async function entregarRespaldo(nombre, obj){
   avisoRespaldo(false); return true;
 }
 async function exportarTodo(){
-  const ok = await entregarRespaldo(`gurises_respaldo_${fmtDateStr(new Date())}.json`, { tipo:'gurises_respaldo_v3', generado:new Date().toISOString(), hijos:STORE.hijos });
+  const obj = await bkPrepararRespaldo({ tipo:'gurises_respaldo_v3', generado:new Date().toISOString(), hijos:STORE.hijos }, 'gurises', 'Gurises');
+  if(!obj) return;
+  const ok = await entregarRespaldo(`gurises_respaldo_${fmtDateStr(new Date())}.json`, obj);
   if(!ok) return;
   STORE.meta.ultimoBackup = Date.now();
   guardarStore();
@@ -2838,9 +2904,10 @@ function normalizarHijo(h){
 // Lee un archivo de respaldo. Acepta el respaldo completo (v3) y el de un solo hijo de la versión anterior.
 function restaurarDesdeArchivo(file, alTerminar){
   const reader = new FileReader();
-  reader.onload = (evt)=>{
+  reader.onload = async (evt)=>{
     try{
-      const d = JSON.parse(evt.target.result);
+      let d = JSON.parse(evt.target.result);
+      if(bkEsCifrado(d, 'gurises')){ d = await bkAbrirCifrado(d, 'Gurises'); if(!d) return; }
       if(esRespaldoValido(d)){
         const total = d.hijos.length;
         if(STORE.hijos.length && !confirm(`Este respaldo tiene ${total} hijo(s)/a(s).\n\nAceptar = REEMPLAZAR todo lo que hay en este dispositivo.\nCancelar = no hacer nada.`)) return;
