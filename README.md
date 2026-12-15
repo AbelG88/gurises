@@ -2,7 +2,7 @@
 
 App web (PWA) gratuita y de código abierto para organizar el cuidado de los chicos: calendario, bloques de cuidado, pendientes y enlaces a documentación. Pensada para el celular.
 
-**Tus datos quedan solo en tu dispositivo.** No hay cuentas, ni servidor, ni nube. Para entrar no hace falta clave: la contraseña se pide solo al hacer el respaldo cifrado (y al restaurarlo).
+**Tus datos quedan solo en tu dispositivo, cifrados** (AES-GCM, con una llave del propio navegador). No hay cuentas, ni servidor, ni base de datos. Para entrar no hace falta clave: la contraseña se pide solo al hacer el respaldo cifrado (y al restaurarlo). Términos y privacidad en la app (borrador para revisión legal).
 
 ## Uso
 

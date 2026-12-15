@@ -21,6 +21,7 @@
 
 <script src="vendor/jspdf.umd.min.js"></script>
 <script src="vendor/jspdf.plugin.autotable.min.js"></script>
+<script src="boveda.js"></script>
 
 <style>
   /* Módulos desactivados */
@@ -1014,25 +1015,34 @@
 
 <script>
 // ---------- Datos locales (sin nube, sin cuentas) ----------
-// Todo vive en este dispositivo (localStorage). Para pasar datos a otro celular o no perderlos:
-// Más → "Respaldo de todos" y "Restaurar respaldo". Para entrar no hay clave: la contraseña es solo para cifrar el respaldo.
+// Todo vive en este dispositivo, cifrado con una llave del navegador (boveda.js). Para pasar datos a otro celular
+// o no perderlos: Más → "Respaldo de todos" y "Restaurar respaldo". Para entrar no hay clave: la contraseña es solo
+// para cifrar el respaldo.
 const STORE_KEY = 'gurises_v1';
 const EMOJIS_HIJO = ['🧒','👧','👦','👶','🧑','🐣','🌈','⭐'];
-function leerStore(){
-  try{
-    const s = JSON.parse(localStorage.getItem(STORE_KEY) || 'null');
-    if(s && Array.isArray(s.hijos)) return s;
-  }catch(e){}
-  return { v:1, hijos:[], meta:{} };
-}
-let STORE = leerStore();
-if(!STORE.meta) STORE.meta = {};
+const BV = crearBoveda('gurises', STORE_KEY);
+BV.alFallar = ()=>{ alert('No se pudo guardar en este dispositivo (¿poco espacio?). Descargá un respaldo ahora desde Más → Respaldo de todos.'); };
+let STORE = { v:1, hijos:[], meta:{} }, storeListo = false;
+// Se guarda recién cuando los datos del dispositivo ya se abrieron (así no se pisan con un store vacío).
 function guardarStore(){
-  try{ localStorage.setItem(STORE_KEY, JSON.stringify(STORE)); return true; }
-  catch(e){ console.error('No se pudo guardar:', e); return false; }
+  if(!storeListo) return false;
+  return BV.guardar(JSON.stringify(STORE));
 }
-// Pide al navegador que no borre estos datos solo (por falta de espacio, por ejemplo).
-try{ if(navigator.storage && navigator.storage.persist) navigator.storage.persist(); }catch(e){}
+// Antes de cambiar de página hay que esperar a que termine de guardarse lo último.
+function irA(url){ BV.flush().then(()=>{ window.location.href = url; }, ()=>{ window.location.href = url; }); }
+async function arrancarGurises(){
+  let txt = null;
+  try{ txt = await BV.abrir(); }
+  catch(e){
+    if(e && e.message === 'perdida'){ mostrarDatosPerdidos(); return; }
+    console.error(e);
+  }
+  try{ const s = JSON.parse(txt || 'null'); if(s && Array.isArray(s.hijos)) STORE = s; }catch(e){}
+  if(!STORE.meta) STORE.meta = {};
+  storeListo = true;
+  if(txt) guardarStore(); // primera vez con bóveda: pasa los datos viejos sin cifrar a la bóveda
+  iniciarApp();
+}
 
 const urlParams = new URLSearchParams(window.location.search);
 let familiaId = urlParams.get('fam'); // id del hijo elegido
@@ -2950,7 +2960,7 @@ function conectarRestaurar(){
   const btn = document.getElementById('restaurarBtn'), inp = document.getElementById('restaurarInput');
   if(!btn) return;
   btn.addEventListener('click', ()=>inp.click());
-  inp.addEventListener('change', ()=>{ if(inp.files[0]) restaurarDesdeArchivo(inp.files[0], ()=>{ window.location.href = window.location.pathname; }); });
+  inp.addEventListener('change', ()=>{ if(inp.files[0]) restaurarDesdeArchivo(inp.files[0], ()=>{ irA(window.location.pathname); }); });
 }
 function mostrarAlta(primera){
   pantallaBase(`
@@ -2960,7 +2970,9 @@ function mostrarAlta(primera){
     <div id="altaEmojis" style="display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin-bottom:18px;">
       ${EMOJIS_HIJO.map((e,i)=>`<button type="button" data-e="${e}" style="font-size:1.6rem;width:48px;height:48px;border-radius:12px;border:2px solid ${i===0?'#3b82f6':'#e2e8f0'};background:#fff;cursor:pointer;">${e}</button>`).join('')}
     </div>
-    <p style="font-size:.78rem;color:#64748b;margin:0 0 12px;">Al empezar confirmás que sos mayor de 18 años y aceptás los <a href="#" id="lgT">términos</a> y la <a href="#" id="lgP">política de privacidad</a>.</p>
+    ${primera ? `<p style="font-size:.82rem;color:#64748b;margin:0 0 10px;text-align:left;">Tus datos quedan solo en este celular, cifrados. Si se borran los datos del navegador o cambiás de celular, <b>sin un respaldo se pierde todo</b>.</p>
+    <label style="display:flex;gap:10px;align-items:flex-start;text-align:left;font-size:.85rem;color:#334155;margin:0 0 12px;"><input type="checkbox" id="altaLegal" style="width:20px;height:20px;flex:none;"> <span>Soy mayor de 18 años y acepto los <a href="#" id="lgT">términos</a> y la <a href="#" id="lgP">política de privacidad</a>.</span></label>
+    <p id="altaLegalErr" style="color:#dc2626;font-size:.85rem;margin:0 0 8px;"></p>` : `<p style="font-size:.78rem;color:#64748b;margin:0 0 12px;">Ver <a href="#" id="lgT">términos</a> y <a href="#" id="lgP">política de privacidad</a>.</p>`}
     <button id="altaOk" style="${BTN_PRIM}">Empezar</button>
     ${!primera ? `<a href="?sel=1" style="${BTN_SEC};margin-top:10px;">Cancelar</a>` : ''}
     ${primera ? bloqueRestaurar() : ''}`);
@@ -2972,6 +2984,9 @@ function mostrarAlta(primera){
   document.getElementById('altaOk').addEventListener('click', ()=>{
     const nombre = document.getElementById('altaNombre').value.trim();
     if(!nombre){ document.getElementById('altaNombre').focus(); return; }
+    const casilla = document.getElementById('altaLegal');
+    if(casilla && !casilla.checked){ document.getElementById('altaLegalErr').textContent = 'Tildá la casilla para empezar.'; return; }
+    if(casilla) STORE.meta.legal = { v:LG_VERSION, at:new Date().toISOString(), adulto:true };
     const h = crearHijo(nombre, emoji);
     mostrarModulos(h, true);
   });
@@ -2999,7 +3014,7 @@ function mostrarModulos(h, primera){
     h.modulos = {};
     document.querySelectorAll('[data-k]').forEach(c=>{ h.modulos[c.dataset.k] = c.checked; });
     guardarStore();
-    window.location.href = window.location.pathname + '?fam=' + encodeURIComponent(h.id);
+    irA(window.location.pathname + '?fam=' + encodeURIComponent(h.id));
   });
 }
 function mostrarSelectorHijos(){
@@ -3027,11 +3042,39 @@ function mostrarSelectorHijos(){
     if(!confirm(`Se eliminan TODOS los datos de ${h.nombre} de este dispositivo. No se puede deshacer.\n¿Descargaste un respaldo antes?`)) return;
     STORE.hijos = STORE.hijos.filter(x=>x.id!==h.id);
     guardarStore();
-    window.location.href = window.location.pathname + '?sel=1';
+    irA(window.location.pathname + '?sel=1');
   });
   conectarRestaurar();
 }
 
+function mostrarLegalNuevo(){
+  pantallaBase(`
+    <h1 style="margin:0 0 6px;font-size:1.4rem;">${STORE.meta.legal ? 'Actualizamos los términos' : 'Antes de seguir'}</h1>
+    <p style="color:#64748b;margin:0 0 14px;text-align:left;">Tus datos siguen solo en este celular y ahora se guardan <b>cifrados</b>. Para entrar no hace falta clave. Los respaldos se cifran con una contraseña que elegís al hacerlos y que no se puede recuperar.</p>
+    <p style="color:#64748b;margin:0 0 14px;text-align:left;">Si se borran los datos del navegador o cambiás de celular, <b>sin un respaldo se pierde todo</b>.</p>
+    <label style="display:flex;gap:10px;align-items:flex-start;text-align:left;font-size:.85rem;color:#334155;margin:0 0 12px;"><input type="checkbox" id="lgNuevoOk" style="width:20px;height:20px;flex:none;"> <span>Soy mayor de 18 años y acepto los <a href="#" id="lgT">términos</a> y la <a href="#" id="lgP">política de privacidad</a>.</span></label>
+    <p id="lgNuevoErr" style="color:#dc2626;font-size:.85rem;margin:0 0 8px;"></p>
+    <button id="lgNuevoBtn" style="${BTN_PRIM}">Continuar</button>`);
+  document.getElementById('lgT').addEventListener('click', e=>{ e.preventDefault(); abrirLegal('terms'); });
+  document.getElementById('lgP').addEventListener('click', e=>{ e.preventDefault(); abrirLegal('privacy'); });
+  document.getElementById('lgNuevoBtn').addEventListener('click', ()=>{
+    if(!document.getElementById('lgNuevoOk').checked){ document.getElementById('lgNuevoErr').textContent = 'Tildá la casilla para continuar.'; return; }
+    STORE.meta.legal = { v:LG_VERSION, at:new Date().toISOString(), adulto:true };
+    guardarStore();
+    irA(window.location.pathname + window.location.search);
+  });
+}
+function mostrarDatosPerdidos(){
+  pantallaBase(`
+    <h1 style="margin:0 0 6px;font-size:1.4rem;">⚠️ No se pueden leer los datos</h1>
+    <p style="color:#64748b;margin:0 0 14px;text-align:left;">Los datos de este celular están cifrados y el navegador ya no tiene la llave para abrirlos (suele pasar si se borraron los datos del sitio). No hay forma de recuperarlos desde acá.</p>
+    <p style="color:#64748b;margin:0 0 14px;text-align:left;">Si tenés un respaldo, empezá de nuevo y restauralo.</p>
+    <button id="bvReset" style="${BTN_PRIM};background:#dc2626;">Empezar de nuevo</button>`);
+  document.getElementById('bvReset').addEventListener('click', async ()=>{
+    if(!confirm('Se borran los datos cifrados de este celular. No se puede deshacer. ¿Seguir?')) return;
+    await BV.borrarTodo(); window.location.href = window.location.pathname;
+  });
+}
 function avisarBackupSiHaceFalta(){
   const hayDatos = STORE.hijos.some(h=>(h.events||[]).length || (h.careBlocks||[]).length || (h.todos||[]).length || (h.links||[]).length);
   if(!hayDatos) return;
@@ -3040,7 +3083,7 @@ function avisarBackupSiHaceFalta(){
   const d = document.createElement('div');
   d.id = 'avisoBackup';
   d.style.cssText = 'position:fixed;left:10px;right:10px;bottom:10px;z-index:90;background:#fef3c7;border:1px solid #fde68a;border-radius:12px;padding:12px;font-size:.85rem;box-shadow:0 2px 8px rgba(0,0,0,.15);display:flex;gap:10px;align-items:center;';
-  d.innerHTML = '<span style="flex:1;">Tus datos están solo en este celular. Hacé un respaldo y guardalo fuera del celular (Drive, mail o WhatsApp).</span><button id="avisoBackupOk" style="padding:8px 12px;border:0;border-radius:8px;background:#3b82f6;color:#fff;font-weight:600;">Respaldar</button><button id="avisoBackupX" aria-label="Cerrar" style="border:0;background:none;font-size:1.1rem;">✕</button>';
+  d.innerHTML = '<span style="flex:1;">Tus datos están solo en este celular: si se borran los datos del navegador, sin respaldo se pierde todo. Hacé uno y guardalo fuera del celular (Drive, mail o WhatsApp).'+(ultimo?' Acordate de su contraseña: sin ella no se abre.':'')+'</span><button id="avisoBackupOk" style="padding:8px 12px;border:0;border-radius:8px;background:#3b82f6;color:#fff;font-weight:600;">Respaldar</button><button id="avisoBackupX" aria-label="Cerrar" style="border:0;background:none;font-size:1.1rem;">✕</button>';
   document.body.appendChild(d);
   document.getElementById('avisoBackupOk').addEventListener('click', exportarTodo);
   document.getElementById('avisoBackupX').addEventListener('click', ()=>{ d.remove(); STORE.meta.ultimoBackup = Date.now() - 7*864e5; guardarStore(); });
@@ -3048,6 +3091,7 @@ function avisarBackupSiHaceFalta(){
 
 function iniciarApp(){
   if(!STORE.hijos.length){ mostrarAlta(true); return; }
+  if(!STORE.meta.legal || STORE.meta.legal.v !== LG_VERSION){ mostrarLegalNuevo(); return; }
   if(urlParams.get('sel') || !hijoActual()){
     if(!urlParams.get('sel') && STORE.hijos.length === 1){
       familiaId = STORE.hijos[0].id;
@@ -3065,7 +3109,7 @@ function iniciarApp(){
   document.title = nombreHijo() + ' · Gurises';
   document.querySelectorAll('.hijo-nombre').forEach(el=>{ el.textContent = nombreHijo(); });
   const cambiarBtn = document.getElementById('cambiarHijoBtn');
-  if(cambiarBtn) cambiarBtn.addEventListener('click', ()=>{ window.location.href = window.location.pathname + '?sel=1'; });
+  if(cambiarBtn) cambiarBtn.addEventListener('click', ()=>{ irA(window.location.pathname + '?sel=1'); });
   document.body.classList.remove('read-only-mode');
   aplicarModulos(h);
   const intro = document.getElementById('homeIntro');
@@ -3075,30 +3119,32 @@ function iniciarApp(){
 }
 
 // ---------- Textos legales ----------
-const LG_VERSION = '2026-11-25';
+const LG_VERSION = '2026-12-15';
 const LG = {
  terms: ['Términos y condiciones',
- '<h3>1. Qué es Gurises</h3><p>Gurises es una aplicación gratuita para organizar el cuidado de los chicos: calendario, bloques de cuidado, pendientes y enlaces a documentos. Funciona en tu dispositivo y no requiere cuenta.</p>'+
+ '<h3>1. Qué es Gurises y quién la ofrece</h3><p>Gurises es una aplicación gratuita para organizar el cuidado de los chicos: calendario, bloques de cuidado, pendientes y enlaces a documentos. Funciona en tu dispositivo y no requiere cuenta. La desarrolla y ofrece <b>Abel García</b>, a título personal, desde Argentina.</p>'+
  '<h3>2. No es asesoramiento médico ni legal</h3><p>Es una herramienta de organización. <b>No brinda diagnóstico, tratamiento ni asesoramiento médico o legal.</b> Los informes y el cómputo de horas son un registro de lo que vos cargás: no constituyen por sí mismos prueba ni reemplazan el asesoramiento de un/a profesional. Si los vas a usar en un trámite, consultá antes con un/a abogado/a.</p>'+
  '<h3>3. Quiénes pueden usarla</h3><p>Gurises es para personas <b>mayores de 18 años</b>. Si cargás datos de menores a tu cargo, lo hacés como adulto responsable.</p>'+
- '<h3>4. Tus datos y tu responsabilidad</h3><p>Todo lo que cargás se guarda <b>solo en tu dispositivo</b>. El desarrollador no tiene copia ni acceso. Por eso sos responsable de hacer respaldos (Configuración → Respaldos). Si borrás los datos del navegador, cambiás de dispositivo o el sistema limpia el almacenamiento, podés perder tu información si no tenés un respaldo.</p>'+
- '<h3>5. Lo que compartís</h3><p>Los PDF, los archivos .ics y los respaldos que descargues son archivos <b>sin cifrar</b> que pueden contener datos sensibles. Lo que hagas con ellos (enviarlos, subirlos a un calendario, guardarlos en la nube) es decisión y responsabilidad tuya.</p>'+
+ '<h3>4. Tus datos y tu responsabilidad</h3><p>Todo lo que cargás se guarda <b>solo en tu dispositivo</b>, cifrado. El desarrollador no tiene copia ni acceso. Por eso sos responsable de hacer respaldos (Configuración → Respaldos). Si borrás los datos del navegador, cambiás de dispositivo o el sistema limpia el almacenamiento, <b>sin un respaldo se pierde todo</b>.</p><p>El respaldo se cifra con una contraseña que elegís al hacerlo. Para entrar a Gurises no hace falta clave. <b>No hay forma de recuperar esa contraseña</b>: si la olvidás, ese respaldo no se puede abrir.</p>'+
+ '<h3>5. Lo que compartís</h3><p>Los PDF, los archivos .ics y las exportaciones para compartir son archivos <b>sin cifrar</b> que pueden contener datos sensibles. Lo que hagas con ellos (enviarlos, subirlos a un calendario, guardarlos en la nube) es decisión y responsabilidad tuya.</p>'+
  '<h3>6. Documentos</h3><p>La sección de documentos guarda <b>solo enlaces</b> a archivos que están en otros servicios (Drive, Dropbox, tu obra social, etc.). Gurises no almacena los archivos ni su contenido. La seguridad de esos archivos depende del servicio donde están y de los permisos que les des.</p>'+
  '<h3>7. Otras apps</h3><p>Los accesos a Nappy, Mangiamo y Ecos abren aplicaciones independientes, con sus propios datos, términos y política de privacidad. Gurises no les envía información.</p>'+
  '<h3>8. Uso gratuito y aportes voluntarios</h3><p>Gurises es gratuita y sin publicidad. Los aportes (Mercado Pago, Cafecito, PayPal, Buy Me a Coffee) son <b>voluntarios</b>, no son el pago de un servicio y no otorgan ventajas ni derechos. Esos servicios son de terceros y se rigen por sus propias condiciones.</p>'+
  '<h3>9. Sin garantías</h3><p>Se ofrece “tal cual”, sin garantía de disponibilidad ni de resultados. En la máxima medida que permita la ley, el desarrollador no responde por errores en los registros o cálculos, por decisiones tomadas a partir de ellos ni por la pérdida de datos. Esto no limita los derechos que la ley te reconoce como consumidor/a y que no pueden renunciarse.</p>'+
- '<h3>10. Cambios y ley aplicable</h3><p>Estos términos pueden actualizarse; la versión vigente (<b>'+LG_VERSION+'</b>) figura en la app. Se rigen por las leyes de la República Argentina.</p>'],
+ '<h3>10. Cambios y ley aplicable</h3><p>Estos términos pueden actualizarse; la versión vigente (<b>'+LG_VERSION+'</b>) figura en la app y, si cambian, la app te pide aceptarlos de nuevo. Se rigen por las leyes de la República Argentina.</p>'],
  privacy: ['Política de privacidad',
  '<h3>Resumen</h3><p><b>Tus datos viven en tu dispositivo. No hay cuentas, servidor ni base de datos del desarrollador.</b> No recibimos ni vemos lo que cargás.</p>'+
+ '<h3>Responsable</h3><p>Abel García, a título personal, Argentina. Como los datos quedan solo en tu dispositivo, quien decide qué se carga y qué se hace con ellos sos vos.</p>'+
  '<h3>1. Qué datos usa Gurises</h3><p>Nombres o apodos de tus hijos, actividades y terapias, horarios de cuidado de cada adulto, pendientes, y los títulos, notas y enlaces que agregues. Según lo que cargues, esa información puede permitir deducir datos de salud (por ejemplo, una terapia). La ley argentina los considera <b>datos sensibles</b>.</p>'+
- '<h3>2. Dónde se guardan</h3><p>En el almacenamiento del navegador de tu dispositivo. <b>No están cifrados</b>: cualquiera que use tu dispositivo desbloqueado, o que acceda al perfil del navegador, podría verlos. Protegé tu celular con bloqueo de pantalla y no compartas el dispositivo si hay datos sensibles.</p>'+
+ '<h3>2. Dónde se guardan</h3><p>En el almacenamiento del navegador de tu dispositivo, <b>cifrados con AES-GCM de 256 bits</b>. La llave la genera tu propio navegador y no se puede copiar, así que Gurises abre sin pedir clave. Esto protege los datos si alguien copia el almacenamiento, pero no de quien use tu dispositivo desbloqueado: protegelo con bloqueo de pantalla.</p>'+
  '<h3>3. Documentos y notas</h3><p>La app guarda solo <b>enlaces</b> a tus documentos, no los archivos. Te recomendamos no escribir datos clínicos, DNI ni otros datos sensibles en los títulos o en las notas.</p>'+
  '<h3>4. Qué no hacemos</h3><p>No usamos publicidad, analítica ni rastreo, no vendemos ni cedemos datos y no pedimos registro.</p>'+
- '<h3>5. Respaldos, PDF y calendario</h3><p>Los respaldos, los PDF y los .ics son archivos sin cifrar que descargás vos y que el desarrollador no recibe. Si importás un .ics en Google Calendar u otro servicio, esa información pasa a ese servicio y a su política de privacidad.</p>'+
+ '<h3>5. Respaldos, PDF y calendario</h3><p>El respaldo completo es un archivo cifrado con la contraseña que elegís al hacerlo. Los PDF, los .ics y las exportaciones para compartir no están cifrados. Todos los descargás vos y el desarrollador no los recibe. Si importás un .ics en Google Calendar u otro servicio, esa información pasa a ese servicio y a su política de privacidad.</p>'+
  '<h3>6. Alojamiento y terceros</h3><p>La app se descarga desde GitHub Pages, que puede registrar datos técnicos de la visita (como la dirección IP). Para mostrarse, carga la tipografía desde Google Fonts, que también puede registrar datos técnicos de la visita. Los enlaces de aportes y de otras apps llevan a sitios de terceros con sus propias políticas.</p>'+
  '<h3>7. Tus derechos</h3><p>Como los datos están solo en tu dispositivo, los controlás vos: podés verlos, corregirlos y borrarlos desde la app (eliminar un hijo/a) o borrando los datos del sitio en tu navegador. La Ley 25.326 de Protección de Datos Personales te reconoce derechos de acceso, rectificación y supresión; su órgano de control es la Agencia de Acceso a la Información Pública.</p>'+
  '<h3>8. Menores</h3><p>Gurises es para mayores de 18 años. Quien cargue datos de menores a su cargo lo hace como adulto responsable.</p>'+
- '<h3>9. Cambios</h3><p>Si esta política cambia, se actualiza la fecha (<b>'+LG_VERSION+'</b>) y, si corresponde, te avisamos en la app.</p>']
+ '<h3>9. Consentimiento</h3><p>Al aceptar los Términos y esta Política prestás tu consentimiento al tratamiento descrito, incluido el de los datos sensibles que vos cargues sobre tus hijos, y confirmás que tenés derecho a hacerlo. Podés retirarlo cuando quieras dejando de usar la app y borrando sus datos.</p>'+
+ '<h3>10. Cambios</h3><p>Si esta política cambia, se actualiza la fecha (<b>'+LG_VERSION+'</b>) y la app te pide aceptarla de nuevo.</p>']
 };
 function abrirLegal(k){
   let v = document.getElementById('legalView');
@@ -3129,12 +3175,12 @@ document.getElementById('cfgModulos').addEventListener('click', ()=>mostrarModul
 document.getElementById('cfgBackupAll').addEventListener('click', ()=>{ exportarTodo(); abrirConfig(); });
 document.getElementById('cfgRestore').addEventListener('click', ()=>document.getElementById('cfgRestoreInput').click());
 document.getElementById('cfgRestoreInput').addEventListener('change', (e)=>{
-  if(e.target.files[0]) restaurarDesdeArchivo(e.target.files[0], ()=>{ window.location.href = window.location.pathname; });
+  if(e.target.files[0]) restaurarDesdeArchivo(e.target.files[0], ()=>{ irA(window.location.pathname); });
   e.target.value = '';
 });
 document.getElementById('cfgExportOne').addEventListener('click', ()=>document.getElementById('exportProposalBtn').click());
 document.getElementById('cfgImportOne').addEventListener('click', ()=>{ document.getElementById('configView').classList.remove('open'); document.getElementById('importProposalBtn').click(); });
-document.getElementById('cfgCambiar').addEventListener('click', ()=>{ window.location.href = window.location.pathname + '?sel=1'; });
+document.getElementById('cfgCambiar').addEventListener('click', ()=>{ irA(window.location.pathname + '?sel=1'); });
 document.getElementById('cfgIntro').addEventListener('click', ()=>{
   STORE.meta.introOculta = !STORE.meta.introOculta; guardarStore();
   const i = document.getElementById('homeIntro'); if(i) i.style.display = STORE.meta.introOculta ? 'none' : '';
@@ -3688,7 +3734,8 @@ document.getElementById('coverageCloseBtn').addEventListener('click', ()=>{
   document.getElementById('coverageModal').style.display = 'none';
 });
 
-iniciarApp();
+addEventListener('pagehide', ()=>{ BV.flush(); });
+arrancarGurises();
 
 if('serviceWorker' in navigator){
   navigator.serviceWorker.register('sw.js').catch(()=>{});

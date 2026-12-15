@@ -1,6 +1,7 @@
-const CACHE_NAME = 'gurises-v23';
+const CACHE_NAME = 'gurises-v24';
 const ASSETS = [
   './index.html',
+  './boveda.js',
   './manifest.json',
   './vendor/jspdf.umd.min.js',
   './vendor/jspdf.plugin.autotable.min.js',
